@@ -27,7 +27,7 @@ import (
 )
 
 const (
-	engineVersion     = "Adthink Engine 1.1.0-beta2 (AdGuard dnsproxy v0.87.1)"
+	engineVersion     = "Adthink Engine 1.1.0-beta3 (AdGuard dnsproxy v0.87.1)"
 	defaultTimeout    = 5 * time.Second
 	maxLogEntries     = 1000
 	oldUpstreamGrace  = 30 * time.Second
@@ -306,13 +306,30 @@ func processQuery(parent context.Context, query []byte) []byte {
 		if timeout <= 0 {
 			timeout = defaultTimeout
 		}
-		if (cfg.mode == "failover" || cfg.mode == "roundrobin") && len(cfg.ups) > 1 {
-			// Failover/round-robin gives every upstream its own timeout budget.
-			timeout *= time.Duration(len(cfg.ups))
+		if len(cfg.ups) > 1 {
+			if cfg.mode == "failover" || cfg.mode == "roundrobin" {
+				// Failover/round-robin gives every upstream its own timeout budget,
+				// plus room for the TCP fallback pass.
+				timeout *= time.Duration(len(cfg.ups)) * 2
+			} else {
+				// Fastest races all upstreams, then retries TCP-capable ones.
+				timeout *= 2
+			}
 		}
 		ctx, cancel := context.WithTimeout(parent, timeout)
 		resp, detail, err = cfg.exchange(ctx, req)
 		cancel()
+		if err != nil || resp == nil {
+			if err == nil {
+				err = errors.New("empty upstream response")
+			}
+			// Last resort: try the configured bootstrap servers as plain UDP
+			// DNS with a fresh timeout. Skipped when a proxy is on or when
+			// encrypted-DNS-only mode is enabled.
+			if fbResp, fbDetail, fbErr := bootstrapFallback(parent, req, cfg.timeout); fbErr == nil && fbResp != nil {
+				resp, detail, err = fbResp, fbDetail, nil
+			}
+		}
 		if err == nil && resp != nil {
 			// Apply QoS TTL limits to upstream answers, then cache them.
 			clampTTLs(resp, qs.settings.minTTL, qs.settings.maxTTL)
@@ -382,66 +399,155 @@ type upstreamConfig struct {
 	rr      atomic.Uint64 // round-robin counter (beta)
 }
 
+// urlAt returns the configured URL for upstream index i (or "").
+func (c *upstreamConfig) urlAt(i int) string {
+	if c != nil && i >= 0 && i < len(c.urls) {
+		return c.urls[i]
+	}
+	return ""
+}
+
+// tryUpstream exchanges req with upstream i using its own timeout budget.
+func (c *upstreamConfig) tryUpstream(ctx context.Context, i int, req *dns.Msg) (*dns.Msg, error) {
+	perTry := c.timeout
+	if perTry <= 0 {
+		perTry = defaultTimeout
+	}
+	uctx, cancel := context.WithTimeout(ctx, perTry)
+	defer cancel()
+	resp, err := c.ups[i].Exchange(uctx, req.Copy())
+	if err == nil && resp == nil {
+		err = errors.New("empty upstream response")
+	}
+	if err != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return resp, err
+}
+
+// isTCPCapableURL reports whether an upstream URL uses a TCP based transport
+// (DoH, DoT or plain DNS over TCP). QUIC based transports (quic://, h3://) and
+// plain UDP use UDP, which many networks and VPNs block.
+func isTCPCapableURL(raw string) bool {
+	s := normalizeUpstreamURL(raw)
+	lower := strings.ToLower(s)
+	return strings.HasPrefix(lower, "https://") ||
+		strings.HasPrefix(lower, "tls://") ||
+		strings.HasPrefix(lower, "tcp://")
+}
+
+// tcpCapable returns the indexes of the TCP capable upstreams in pool order.
+func (c *upstreamConfig) tcpCapable() []int {
+	out := make([]int, 0, len(c.ups))
+	for i := range c.ups {
+		if isTCPCapableURL(c.urlAt(i)) {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
+// poolError wraps upstream failures in one readable message, so the query log
+// does not show only a raw single transport error such as an H3 failure when
+// every upstream failed.
+func poolError(err error) error {
+	if err == nil {
+		return errors.New("adthink: all upstreams failed")
+	}
+	msg := strings.Join(strings.Fields(err.Error()), " ")
+	if len(msg) > 300 {
+		msg = msg[:297] + "..."
+	}
+	return fmt.Errorf("adthink: all upstreams failed: %s", msg)
+}
+
 func (c *upstreamConfig) exchange(ctx context.Context, req *dns.Msg) (*dns.Msg, string, error) {
 	if c == nil || len(c.ups) == 0 {
 		return nil, "", errors.New("adthink: no upstream configured")
 	}
+	n := len(c.ups)
+
 	if c.mode == "failover" || c.mode == "roundrobin" {
-		n := len(c.ups)
 		start := 0
 		if c.mode == "roundrobin" && n > 0 {
 			// Beta: round-robin spreads queries over the pool, then fails over in order.
 			start = int((c.rr.Add(1) - 1) % uint64(n))
 		}
 		var lastErr error
-		perTry := c.timeout
-		if perTry <= 0 {
-			perTry = defaultTimeout
-		}
 		for k := 0; k < n; k++ {
 			i := (start + k) % n
-			u := c.ups[i]
-			uctx, cancel := context.WithTimeout(ctx, perTry)
-			resp, err := u.Exchange(uctx, req.Copy())
-			cancel()
+			resp, err := c.tryUpstream(ctx, i, req)
 			if err == nil && resp != nil {
-				url := ""
-				if i < len(c.urls) {
-					url = c.urls[i]
-				}
-				return resp, url, nil
+				return resp, c.urlAt(i), nil
 			}
-			if err == nil {
-				err = errors.New("empty upstream response")
+			if err != nil {
+				lastErr = err
 			}
-			lastErr = err
 			if ctx.Err() != nil {
 				lastErr = ctx.Err()
 				break
 			}
 		}
-		if lastErr == nil {
-			lastErr = errors.New("all upstreams failed")
+		// Guaranteed fallback pass: retry TCP capable upstreams (DoH, DoT,
+		// TCP DNS) with a fresh per-upstream timeout. A failed DoQ or DoH3
+		// attempt must never break DNS while a TCP upstream works.
+		if ctx.Err() == nil {
+			for _, i := range c.tcpCapable() {
+				resp, err := c.tryUpstream(ctx, i, req)
+				if err == nil && resp != nil {
+					return resp, c.urlAt(i), nil
+				}
+				if err != nil {
+					lastErr = err
+				}
+				if ctx.Err() != nil {
+					lastErr = ctx.Err()
+					break
+				}
+			}
 		}
-		return nil, "", lastErr
+		return nil, "", poolError(lastErr)
 	}
 
 	// "fastest" (default): query all upstreams in parallel and return the
 	// first successful answer (AdGuard dnsproxy ExchangeParallel semantics).
 	resp, resolved, err := upstream.ExchangeParallel(ctx, c.ups, req)
-	if err != nil {
-		return nil, "", err
-	}
-	if resp == nil {
-		return nil, "", errors.New("empty upstream response")
-	}
-	detail := "pool"
-	if resolved != nil {
-		if addr := strings.TrimSpace(resolved.Address()); addr != "" {
-			detail = addr
+	if err == nil && resp != nil {
+		detail := "pool"
+		if resolved != nil {
+			if addr := strings.TrimSpace(resolved.Address()); addr != "" {
+				detail = addr
+			}
 		}
+		return resp, detail, nil
 	}
-	return resp, detail, nil
+	if err == nil {
+		err = errors.New("empty upstream response")
+	}
+
+	// Fallback pass: retry TCP capable upstreams sequentially with a fresh
+	// timeout each. This keeps DNS working when DoQ/DoH3 fail (for example on
+	// networks or VPNs that drop UDP 443) and reports the real fallback result
+	// instead of a raw H3/QUIC transport error.
+	lastErr := err
+	if ctx.Err() == nil {
+		for _, i := range c.tcpCapable() {
+			r, e := c.tryUpstream(ctx, i, req)
+			if e == nil && r != nil {
+				return r, c.urlAt(i), nil
+			}
+			if e != nil {
+				lastErr = e
+			}
+			if ctx.Err() != nil {
+				lastErr = ctx.Err()
+				break
+			}
+		}
+	} else {
+		lastErr = ctx.Err()
+	}
+	return nil, "", poolError(lastErr)
 }
 
 var (
@@ -778,4 +884,5 @@ func resetStateForTest() {
 	qosMu.Unlock()
 	setBootstrapServers(defaultBootstrapServers)
 	clearProxyForTest()
+	SetEncryptedOnly(false)
 }

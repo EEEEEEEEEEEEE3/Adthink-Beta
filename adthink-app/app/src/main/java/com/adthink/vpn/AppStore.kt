@@ -28,6 +28,7 @@ data class QosSettings(
     val autoProxy: Boolean = false,
     val proxyUrl: String = "",
     val encryptedOnly: Boolean = false,
+    val postQuantum: Boolean = true,
 )
 
 data class BlocklistInfo(
@@ -49,8 +50,8 @@ object QosProfiles {
 
     val all = listOf(
         Spec("balanced", "Balanced", "Good speed and reliability for every day", 5000, false),
-        Spec("gaming", "Gaming", "Fast answers with a shorter timeout and IPv6", 2500, true),
-        Spec("streaming", "Streaming", "More patience on slow networks", 8000, true),
+        Spec("gaming", "Gaming", "Fast answers with a shorter timeout", 2500, false),
+        Spec("streaming", "Streaming", "More patience on slow networks", 8000, false),
         Spec("battery", "Battery saving", "Fewer retries to save power", 10000, false),
     )
 }
@@ -194,6 +195,7 @@ class AppStore(context: Context) {
         autoProxy = prefs.getBoolean("auto_proxy", false),
         proxyUrl = prefs.getString("proxy_url", "") ?: "",
         encryptedOnly = prefs.getBoolean("encrypted_only", false),
+        postQuantum = prefs.getBoolean("post_quantum", true),
     )
 
     fun setQos(q: QosSettings) {
@@ -211,6 +213,7 @@ class AppStore(context: Context) {
             .putBoolean("auto_proxy", q.autoProxy)
             .putString("proxy_url", q.proxyUrl)
             .putBoolean("encrypted_only", q.encryptedOnly)
+            .putBoolean("post_quantum", q.postQuantum)
             .apply()
     }
 

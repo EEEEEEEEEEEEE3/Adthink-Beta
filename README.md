@@ -1,19 +1,39 @@
 # Adthink Beta
 
-Adthink Beta is the test home for experimental Adthink work: QoS experiments, anti-censorship settings, and storage and RAM work. Beta builds are unstable. Use the stable app for daily use.
+Adthink Beta is the test home for experimental Adthink work: QoS experiments, anti-censorship settings, post-quantum DNS encryption, and storage and RAM work. Beta builds are unstable. Use the stable app for daily use.
 
 - Stable repo: https://github.com/EEEEEEEEEEEEE3/Adthink
 - Stable site: https://eeeeeeeeeeeee3.github.io/Adthink/
 
 ## Download
 
-- arm64-v8a (phones and tablets): https://github.com/EEEEEEEEEEEEE3/Adthink-Beta/releases/download/v1.1.0-beta2/adthink-beta-arm64-v8a.apk
-- x86_64 (emulators and Chromebooks): https://github.com/EEEEEEEEEEEEE3/Adthink-Beta/releases/download/v1.1.0-beta2/adthink-beta-x86_64.apk
-- Sizes and SHA-256 are in the release notes.
+- arm64-v8a (phones and tablets): https://github.com/EEEEEEEEEEEEE3/Adthink-Beta/releases/download/v1.1.0-beta3/beta-arm64-v8a.apk
+- x86_64 (emulators and Chromebooks): https://github.com/EEEEEEEEEEEEE3/Adthink-Beta/releases/download/v1.1.0-beta3/beta-x86_64.apk
+- arm64-v8a: 15,501,096 bytes, SHA-256 `fca35b9e7caca5f1f891676552b41dd4b3f23419e76445121511093af80f7db9`
+- x86_64: 16,597,442 bytes, SHA-256 `448acbe755037966bafe0dd3a370bd3a8b9029ab31d5189016ba41258097dea3`
 
-The beta uses the same debug key as the stable app. You can install it over stable v1.0.2. Do not keep both on the same device.
+The beta uses the same debug key as the stable app. You can install it over stable v1.0.4. Do not keep both on the same device.
 
-## What's new in v1.1.0-beta2
+## What's new in v1.1.0-beta3
+
+### Stable 1.0.3 and 1.0.4 fixes are now in beta
+
+- The VPN excludes Adthink's own DNS engine (`addDisallowedApplication`), so the engine's DoH/DoH3/DoQ sockets do not go into the tunnel.
+- `allowBypass`, `setMetered(false)`, a default network callback with `setUnderlyingNetworks`, and `allowFamily` for IPv4 and IPv6 in DNS-only mode.
+- Manifest: `SUPPORTS_LOCKDOWN` is `false`. If lockdown is already on, the app shows a clear message and does not start a tunnel that blocks the device.
+- DNS engine: if the parallel pool (DoQ + DoH3 + DoH) fails, a TCP fallback pass retries DoH, DoT and TCP DNS servers in order. Errors are one clear summary.
+- Gaming and Streaming profiles no longer prefer IPv6 by default.
+- v1.0.4 fixes: `setMetered(false)` is guarded for Android 10+ (no crash on Android 8/9), the stop/start race is fixed, the service returns `START_NOT_STICKY` and stops on a null intent, and `allowFamily` works on Android 10-12.
+- Last-resort DNS fallback: if every configured server and the TCP fallback pass fail, the engine tries your bootstrap DNS servers as plain DNS and logs `fallback <server>`. In beta, this fallback is skipped when Encrypted DNS only or a proxy is on.
+
+### Low-level settings · beta
+
+- New Settings section **Low-level settings · beta** with a **Post-quantum cryptography** toggle. It is on by default.
+- It uses the hybrid `X25519 + ML-KEM-768` (`X25519MLKEM768`) key exchange for DoH, DoT and DoQ. This is the same option as AdGuard for Android's Low-level settings -> DNS protection.
+- When the toggle is off, Adthink uses classic `X25519`. Servers without post-quantum support fall back to classic `X25519` automatically.
+- Post-quantum handshakes send about 1.2 KB instead of about 32 bytes at connection start. This may add a small delay on slow devices.
+
+## Earlier beta features (v1.1.0-beta2)
 
 ### Experimental QoS
 
@@ -76,13 +96,13 @@ Set `ANDROID_HOME` to your Android SDK first. The APKs are in `adthink-app/app/b
 
 ## Source layout
 
-- `adthink-engine/`: Go engine (TUN DNS loop, hashed rules, pools, proxy, QoS, AdGuard dnsproxy).
+- `adthink-engine/`: Go engine (TUN DNS loop, hashed rules, pools, proxy, QoS, post-quantum toggle, AdGuard dnsproxy).
 - `adthink-app/`: Android app (Kotlin, Compose). The VPN service is `adthink-app/app/src/main/java/com/adthink/vpn/AdthinkVpnService.kt`, declared in `adthink-app/app/src/main/AndroidManifest.xml`.
 - `docs/`: landing page.
 
 ## Tests
 
-- Go engine unit tests pass (rules, cache, stale answers, round-robin, proxy, loopback DoQ/DoH3).
+- Go engine unit tests pass (rules, cache, stale answers, round-robin, proxy, post-quantum toggle, loopback DoQ/DoH3).
 - Tested on an Android 17 (API 37) x86_64 emulator.
 
 ## Known limits
@@ -91,6 +111,7 @@ Set `ANDROID_HOME` to your Android SDK first. The APKs are in `adthink-app/app/b
 - The tunnel handles IPv4 UDP DNS only. TCP DNS fallback inside the tunnel is not included.
 - Debug-signed build.
 - Tested on an Android 17 x86_64 emulator only. Not yet tested on a physical Samsung tablet with One UI 9 / Android 16.
+- Post-quantum cryptography needs a DNS server that supports it (for example AdGuard DNS). Other servers use classic X25519.
 - Proxy mode supports DoH, DoT and TCP DNS servers. It skips DoQ, DoH3 and plain UDP.
 - Auto proxy needs Orbot running on the same device. If no local proxy is found, Adthink uses a direct connection.
 

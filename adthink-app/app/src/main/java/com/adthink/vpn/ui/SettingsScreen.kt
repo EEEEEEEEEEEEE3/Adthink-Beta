@@ -385,6 +385,26 @@ fun SettingsScreen(store: AppStore, revision: Int, onChange: () -> Unit) {
         }
         Spacer(Modifier.height(20.dp))
 
+        SectionLabel("Low-level settings · beta")
+        ACard {
+            SwitchRow(
+                title = "Post-quantum cryptography",
+                subtitle = "Use the hybrid X25519 + ML-KEM-768 (X25519MLKEM768) key exchange for DoH, DoT and DoQ, like AdGuard Android Low-level settings -> DNS protection. On by default. Turn off only if an old network or server fails TLS handshakes.",
+                checked = qos.postQuantum,
+            ) { v ->
+                store.setQos(qos.copy(postQuantum = v))
+                onChange()
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "AdGuard calls this Post-quantum cryptography. It protects DNS connections from future quantum computers. It needs a server that supports it; other servers fall back to X25519.",
+                color = AC.Muted,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+            )
+        }
+        Spacer(Modifier.height(20.dp))
+
         SectionLabel("Engine")
         ACard {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -421,13 +441,13 @@ fun SettingsScreen(store: AppStore, revision: Int, onChange: () -> Unit) {
         SectionLabel("About")
         ACard {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Adthink 1.1.0-beta2", color = AC.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Text("Adthink 1.1.0-beta3", color = AC.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.width(8.dp))
                 Pill("Beta", AC.Blue)
             }
             Spacer(Modifier.height(6.dp))
             Text(
-                "This is the Adthink beta. It adds experimental QoS (round-robin DNS pools, stale-answer fallback), anti-censorship settings (Orbot auto proxy, manual SOCKS5/HTTP proxy, encrypted-DNS-only), custom blocked domains, top domains stats, log search and filter, and smaller per-CPU APKs. It also has storage/RAM optimizations: hashed block rules, a small custom icon set, and a shrunk release build. Its DNS protocol engine is AdGuard dnsproxy (MIT license), built as a native Go library.",
+                "This is the Adthink beta. It adds experimental QoS (round-robin DNS pools, stale-answer fallback), anti-censorship settings (Orbot auto proxy, manual SOCKS5/HTTP proxy, encrypted-DNS-only), a Low-level settings section with a Post-quantum cryptography option (X25519MLKEM768), custom blocked domains, top domains stats, log search and filter, and smaller per-CPU APKs. It includes the 1.0.3 fixes: VPN service excludes its own engine, follows the active network, lockdown is off, and TCP fallback retries DoH, DoT and TCP DNS when the pool fails. It also has storage/RAM optimizations: hashed block rules, a small custom icon set, and a shrunk release build. Its DNS protocol engine is AdGuard dnsproxy (MIT license), built as a native Go library.",
                 color = AC.Muted,
                 fontSize = 12.sp,
                 lineHeight = 17.sp,

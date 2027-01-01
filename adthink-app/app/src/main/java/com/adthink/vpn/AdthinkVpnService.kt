@@ -5,7 +5,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
 import android.net.VpnService
 import android.os.Build
 import android.os.Handler
@@ -42,28 +45,33 @@ class AdthinkVpnService : VpnService() {
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var netCallback: ConnectivityManager.NetworkCallback? = null
     @Volatile private var active = false
     @Volatile private var starting = false
     @Volatile private var wantStop = false
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            ACTION_STOP -> {
-                stopVpn()
-                return START_NOT_STICKY
-            }
-            else -> startVpn()
+        // A null intent means the system restarted the service after a kill.
+        // Do not restart a DNS-only tunnel without the user tapping Connect.
+        if (intent == null || intent.action == ACTION_STOP) {
+            stopVpn()
+            return START_NOT_STICKY
         }
-        return START_STICKY
+        startVpn()
+        return START_NOT_STICKY
     }
 
     private fun startVpn() {
         if (active || starting) return
         starting = true
         wantStop = false
+        startNetworkTracking()
         // Android 14+ and One UI require startForeground within 5 seconds,
         // with a service type that is declared in the manifest.
-        promoteToForeground()
+        if (!promoteToForeground()) {
+            starting = false
+            return
+        }
 
         Thread({
             Log.i(TAG, "Starting VPN service")
@@ -81,25 +89,25 @@ class AdthinkVpnService : VpnService() {
         }, "adthink-vpn-start").start()
     }
 
-    private fun promoteToForeground() {
+    private fun promoteToForeground(): Boolean {
         val notif = buildStartupNotification()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             val err1 = startForegroundWithType(ServiceInfo.FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED, notif)
-            if (err1 != null) {
-                Log.w(TAG, "systemExempted type failed ($err1); trying connectedDevice")
-                val err2 = startForegroundWithType(ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE, notif)
-                if (err2 != null) {
-                    Log.e(TAG, "startForeground failed: $err1 / $err2")
-                    failStart("Could not start the foreground service: $err2")
-                }
-            }
-        } else {
-            try {
-                startForeground(NOTIFICATION_ID, notif)
-            } catch (e: Exception) {
-                Log.e(TAG, "startForeground failed", e)
-                failStart("Could not start the foreground service: ${e.message ?: e.javaClass.simpleName}")
-            }
+            if (err1 == null) return true
+            Log.w(TAG, "systemExempted type failed ($err1); trying connectedDevice")
+            val err2 = startForegroundWithType(ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE, notif)
+            if (err2 == null) return true
+            Log.e(TAG, "startForeground failed: $err1 / $err2")
+            failStart("Could not start the foreground service: $err2")
+            return false
+        }
+        return try {
+            startForeground(NOTIFICATION_ID, notif)
+            true
+        } catch (e: Exception) {
+            Log.e(TAG, "startForeground failed", e)
+            failStart("Could not start the foreground service: ${e.message ?: e.javaClass.simpleName}")
+            false
         }
     }
 
@@ -118,6 +126,7 @@ class AdthinkVpnService : VpnService() {
             starting = false
             active = false
             running.value = false
+            stopNetworkTracking()
             runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
             stopSelf()
         }
@@ -126,6 +135,18 @@ class AdthinkVpnService : VpnService() {
     private fun establishTunnel() {
         if (wantStop) {
             starting = false
+            return
+        }
+        // Lockdown (Always-on VPN + Block connections without VPN) only lets
+        // the VPN carry traffic. Adthink carries DNS only, so in lockdown all
+        // other apps lose internet. Tell the user instead of starting a tunnel
+        // that blocks the whole device.
+        val lockdown = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && isLockdownEnabled
+        if (lockdown) {
+            Log.w(TAG, "VPN lockdown is on; refusing to start a DNS-only tunnel")
+            failStart(
+                "Always-on VPN with 'Block connections without VPN' is on. Adthink carries only DNS, so other apps cannot use the internet in lockdown. Turn off lockdown for Adthink in Android VPN settings, then tap Connect."
+            )
             return
         }
         var establishError: String? = null
@@ -141,10 +162,39 @@ class AdthinkVpnService : VpnService() {
                 .addDnsServer(DNS_ADDR)
                 .addRoute(DNS_ADDR, 32)
                 .setConfigureIntent(configureIntent)
+            // setMetered was added in Android 10 (API 29); minSdk is 26.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                builder.setMetered(false)
+            }
+            // Keep Adthink's own DNS upstream sockets outside the VPN (same as
+            // Rethink). Without this, some Samsung builds route the engine's
+            // DoH/DoH3 traffic into the VPN and every lookup fails.
+            try {
+                builder.addDisallowedApplication(packageName)
+            } catch (e: PackageManager.NameNotFoundException) {
+                Log.w(TAG, "Could not exclude own package from VPN", e)
+            } catch (e: Exception) {
+                Log.w(TAG, "addDisallowedApplication failed", e)
+            }
+            // Let apps that support it bypass the VPN (not in lockdown).
+            try {
+                builder.allowBypass()
+            } catch (e: Exception) {
+                Log.w(TAG, "allowBypass failed", e)
+            }
+            // Follow the current active network so Wi-Fi <-> mobile switches
+            // keep working while the VPN is up.
+            val cm = getSystemService(ConnectivityManager::class.java)
+            val active = cm?.activeNetwork
+            if (active != null) {
+                builder.setUnderlyingNetworks(arrayOf(active))
+            } else {
+                builder.setUnderlyingNetworks(null)
+            }
             // DNS-only VPN: IPv4 and IPv6 traffic that is not DNS bypasses the
             // tunnel (same as Rethink's DNS-only mode). Without this, IPv6 apps
             // can fail while the VPN is on.
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 builder.allowFamily(OsConstants.AF_INET)
                 builder.allowFamily(OsConstants.AF_INET6)
             }
@@ -169,8 +219,21 @@ class AdthinkVpnService : VpnService() {
             val fd = pfd.detachFd()
             try {
                 Engine.start(fd.toLong(), MTU.toLong(), DNS_ADDR)
+                if (wantStop) {
+                    // Disconnect arrived while the engine was starting.
+                    runCatching { Engine.stop() }
+                    mainHandler.post { starting = false }
+                    return@Thread
+                }
                 Log.i(TAG, "VPN tunnel is up")
                 mainHandler.post {
+                    if (wantStop) {
+                        runCatching { Engine.stop() }
+                        starting = false
+                        active = false
+                        running.value = false
+                        return@post
+                    }
                     starting = false
                     active = true
                     running.value = true
@@ -185,9 +248,43 @@ class AdthinkVpnService : VpnService() {
         }, "adthink-engine-start").start()
     }
 
+    private fun startNetworkTracking() {
+        if (netCallback != null) return
+        runCatching {
+            val cm = getSystemService(ConnectivityManager::class.java) ?: return
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    mainHandler.post {
+                        runCatching { setUnderlyingNetworks(arrayOf(network)) }
+                    }
+                }
+
+                override fun onLost(network: Network) {
+                    // Keep the remaining active network (or let the system pick
+                    // one) when the default network goes away.
+                    mainHandler.post {
+                        val active = runCatching { cm.activeNetwork }.getOrNull()
+                        runCatching { setUnderlyingNetworks(active?.let { arrayOf(it) }) }
+                    }
+                }
+            }
+            netCallback = cb
+            cm.registerDefaultNetworkCallback(cb)
+        }
+    }
+
+    private fun stopNetworkTracking() {
+        val cb = netCallback ?: return
+        netCallback = null
+        runCatching {
+            getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb)
+        }
+    }
+
     private fun stopVpn() {
         wantStop = true
         starting = false
+        stopNetworkTracking()
         runCatching { Engine.stop() }
         active = false
         running.value = false
@@ -248,6 +345,7 @@ class AdthinkVpnService : VpnService() {
 
     override fun onDestroy() {
         if (active || starting) stopVpn()
+        stopNetworkTracking()
         super.onDestroy()
     }
 }

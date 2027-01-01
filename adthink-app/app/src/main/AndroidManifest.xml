@@ -28,7 +28,11 @@
             </intent-filter>
         </activity>
 
-        <!-- Same service shape as Rethink DNS, which works on One UI 9 / Android 16. -->
+        <!--
+            Same service shape as Rethink DNS (works on One UI 9 / Android 16) and
+            AdGuard's open-source TrustTunnel client: exported VPN service,
+            systemExempted|connectedDevice foreground types, stopWithTask=false.
+        -->
         <service
             android:name=".AdthinkVpnService"
             android:exported="true"
@@ -41,9 +45,14 @@
             <meta-data
                 android:name="android.net.VpnService.SUPPORTS_ALWAYS_ON"
                 android:value="true" />
+            <!--
+                DNS-only VPN: it cannot carry non-DNS traffic. Opt out of lockdown
+                ("Block connections without VPN") so the system does not pick
+                Adthink for a mode that would block every other app.
+            -->
             <meta-data
                 android:name="android.net.VpnService.SUPPORTS_LOCKDOWN"
-                android:value="true" />
+                android:value="false" />
         </service>
 
     </application>

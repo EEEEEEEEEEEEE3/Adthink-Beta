@@ -128,6 +128,8 @@ object EngineBridge {
                         qos.staleOnError,
                     )
                     Engine.setProxy(proxy)
+                    Engine.setEncryptedOnly(qos.encryptedOnly)
+                    Engine.setPostQuantum(qos.postQuantum)
                     Engine.setUpstreams(
                         urls.joinToString(","),
                         profile.mode,

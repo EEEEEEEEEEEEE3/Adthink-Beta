@@ -79,6 +79,11 @@ class MainActivity : ComponentActivity() {
             Log.e(TAG, "VpnService.prepare was rejected", e)
             EngineBridge.reportError("Android rejected the VPN request: ${e.message ?: "SecurityException"}")
             return
+        } catch (e: NullPointerException) {
+            // Seen on some OEM builds when system-wide VPN mode is unavailable.
+            Log.e(TAG, "VpnService.prepare failed with NullPointerException", e)
+            EngineBridge.reportError("This device does not support system-wide VPN mode.")
+            return
         } catch (e: Exception) {
             Log.e(TAG, "VpnService.prepare failed", e)
             EngineBridge.reportError("Could not request VPN permission: ${e.message ?: e.javaClass.simpleName}")
