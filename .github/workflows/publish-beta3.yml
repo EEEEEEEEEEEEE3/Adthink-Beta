@@ -14,28 +14,27 @@ jobs:
   publish:
     runs-on: ubuntu-latest
     steps:
-      - name: Download APKs and verify SHA-256
+      - name: Download bundle and verify SHA-256
         run: |
           set -euo pipefail
-          curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors -A "Mozilla/5.0" -X POST -o /tmp/beta-arm64-v8a.apk https://temp.sh/XkELm/app-arm64-v8a-release.apk
-          sleep 3
-          curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors -A "Mozilla/5.0" -X POST -o /tmp/beta-x86_64.apk https://temp.sh/wveHe/app-x86_64-release.apk
-          echo "fca35b9e7caca5f1f891676552b41dd4b3f23419e76445121511093af0f7db9  /tmp/beta-arm64-v8a.apk" | sha256sum -c -
-          echo "448acbe755037966bafe0dd3a370bd3a8b9029ab31d5189016ba41258097dea3  /tmp/beta-x86_64.apk" | sha256sum -c -
-          ls -l /tmp/beta-arm64-v8a.apk /tmp/beta-x86_64.apk
+          curl -fsSL --retry 5 --retry-delay 5 -A "Mozilla/5.0" -X POST -o /tmp/beta3-bundle.zip https://temp.sh/iRAJh/beta3-bundle.zip
+          mkdir -p /tmp/bundle
+          unzip -oq /tmp/beta3-bundle.zip -d /tmp/bundle
+          echo "fca35b9e7caca5f1f891676552b41dd4b3f23419e76445121511093af0f7db9  /tmp/bundle/beta-arm64-v8a.apk" | sha256sum -c -
+          echo "448acbe755037966bafe0dd3a370bd3a8b9029ab31d5189016ba41258097dea3  /tmp/bundle/beta-x86_64.apk" | sha256sum -c -
+          ls -l /tmp/bundle
       - name: Upload APKs to release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload v1.1.0-beta3 /tmp/beta-arm64-v8a.apk /tmp/beta-x86_64.apk --repo "${{ github.repository }}" --clobber
+        run: gh release upload v1.1.0-beta3 /tmp/bundle/beta-arm64-v8a.apk /tmp/bundle/beta-x86_64.apk --repo "${{ github.repository }}" --clobber
       - name: Update source files
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors -A "Mozilla/5.0" -X POST -o /tmp/adthink-beta-src-beta3.zip https://temp.sh/DunDT/adthink-beta-src-beta3.zip
           git clone "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" repo
           cd repo
-          unzip -oq /tmp/adthink-beta-src-beta3.zip -x '.github/*'
+          unzip -oq /tmp/bundle/adthink-beta-src-beta3.zip -x '.github/*'
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
