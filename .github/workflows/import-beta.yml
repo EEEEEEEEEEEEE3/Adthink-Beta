@@ -1,0 +1,47 @@
+name: Publish beta
+on:
+  push:
+    paths: ['.github/workflows/import-beta.yml']
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          curl -fsSL -A "Mozilla/5.0" -X POST -o /tmp/src.zip "https://temp.sh/mCbNe/adthink-beta-src.zip"
+          curl -fsSL -A "Mozilla/5.0" -X POST -o /tmp/beta-arm64-v8a.apk "https://temp.sh/FHxTr/app-arm64-v8a-release.apk"
+          curl -fsSL -A "Mozilla/5.0" -X POST -o /tmp/beta-x86_64.apk "https://temp.sh/lzimR/app-x86_64-release.apk"
+          echo "17ab383b629f20658a77b892db8700b66746f82fd136e1016063b6a9e19270a6  /tmp/beta-arm64-v8a.apk" | sha256sum -c -
+          echo "ddd78d1811d404a7e8c492cbad28d4d5e3cbbdc5e2fc90bd5a8a1575a9fe2779  /tmp/beta-x86_64.apk" | sha256sum -c -
+      - run: |
+          python3 -c "import zipfile; zipfile.ZipFile('/tmp/src.zip').extractall('/tmp/src')"
+          chmod +x /tmp/src/adthink-app/gradlew
+          cp -a /tmp/src/. "$GITHUB_WORKSPACE/"
+          git config user.name github-actions[bot]
+          git config user.email 41898282+github-actions[bot]@users.noreply.github.com
+          git add -A && (git diff --cached --quiet || git commit -m "Add Adthink Beta source (v1.1.0-beta2)") && git push
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > /tmp/notes.md <<'EOF'
+          Adthink Beta v1.1.0-beta2
+
+          Experimental beta build. Unstable.
+
+          - Experimental QoS: round-robin DNS pools, stale-answer fallback (up to 24 h, 30 s TTL), cache-hit and stale counters.
+          - Anti-censorship: Orbot/Tor auto proxy (local SOCKS5/HTTP on 127.0.0.1 ports 9050, 8118, 1080), manual SOCKS5/HTTP proxy URL, encrypted-DNS-only filter.
+          - More detail: top queried and blocked domains on Home, search and All/Blocked/Allowed/Errors filters in Logs, custom blocked domains in Rules.
+          - Storage and RAM: hashed block rules, custom vector icons without material-icons-extended, R8-minified release build.
+          - Rethink-style VPN service: foreground type systemExempted (fallback connectedDevice), allowFamily IPv4/IPv6, configure intent, main-thread establish, in-app info dialog before system consent.
+          - Smaller APKs per CPU: arm64-v8a (15,477,084 bytes) and x86_64 (16,571,982 bytes). Debug-signed.
+
+          SHA-256:
+          17ab383b629f20658a77b892db8700b66746f82fd136e1016063b6a9e19270a6  adthink-beta-arm64-v8a.apk
+          ddd78d1811d404a7e8c492cbad28d4d5e3cbbdc5e2fc90bd5a8a1575a9fe2779  adthink-beta-x86_64.apk
+
+          Limits: ODoH not included. Tunnel is IPv4 UDP DNS only. Proxy mode uses DoH, DoT and TCP DNS servers; DoQ, DoH3 and plain UDP are skipped. Tested on Android 17 x86_64 emulator.
+          EOF
+          gh release view v1.1.0-beta2 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create v1.1.0-beta2 --repo "$GITHUB_REPOSITORY" --target main --prerelease --title "Adthink Beta v1.1.0-beta2" --notes-file /tmp/notes.md
+          gh release upload v1.1.0-beta2 /tmp/beta-arm64-v8a.apk /tmp/beta-x86_64.apk --repo "$GITHUB_REPOSITORY" --clobber
