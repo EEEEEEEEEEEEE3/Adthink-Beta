@@ -1,0 +1,7 @@
+*.apk
+app/build/
+build/
+.gradle/
+local.properties
+adthink-app/app/libs/*.aar
+adthink-engine/build/
